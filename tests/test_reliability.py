@@ -241,6 +241,50 @@ def test_deleted_todo_event_is_acknowledged(db, session_factory, monkeypatch):
     assert db.query(TodoStep).count() == 0
 
 
+def test_worker_delay_precedes_processing_and_offset_commit(session_factory, monkeypatch):
+    order = []
+    monkeypatch.setenv("WORKER_PROCESSING_DELAY_SECONDS", "10")
+    monkeypatch.setattr(worker, "SessionLocal", session_factory)
+    monkeypatch.setattr(worker.time, "sleep", lambda seconds: order.append(("sleep", seconds)))
+    monkeypatch.setattr(worker, "process_message", lambda *args, **kwargs: order.append(("process", kwargs["todo_id"])))
+    consumer = Mock()
+    consumer.commit.side_effect = lambda offsets: order.append(("commit", next(iter(offsets.values())).offset))
+    worker.handle_record(consumer, record(b'{"todo_id":123}'))
+    assert order == [("sleep", 10), ("process", 123), ("commit", 8)]
+
+
+def test_worker_default_does_not_delay(session_factory, monkeypatch):
+    monkeypatch.delenv("WORKER_PROCESSING_DELAY_SECONDS", raising=False)
+    monkeypatch.setattr(worker, "SessionLocal", session_factory)
+    sleep = Mock()
+    monkeypatch.setattr(worker.time, "sleep", sleep)
+    consumer = Mock()
+    worker.handle_record(consumer, record(b'{"todo_id":999}'))
+    sleep.assert_not_called()
+    consumer.commit.assert_called_once()
+
+
+def test_worker_delay_does_not_acknowledge_failed_processing(session_factory, monkeypatch):
+    monkeypatch.setenv("WORKER_PROCESSING_DELAY_SECONDS", "10")
+    monkeypatch.setattr(worker, "SessionLocal", session_factory)
+    monkeypatch.setattr(worker.time, "sleep", Mock())
+    monkeypatch.setattr(worker, "process_message", Mock(side_effect=RuntimeError("LLM down")))
+    consumer = Mock()
+    with pytest.raises(RuntimeError):
+        worker.handle_record(consumer, record(b'{"todo_id":123}'))
+    consumer.commit.assert_not_called()
+
+
+@pytest.mark.parametrize("value", ["-1", "61", "nan", "inf", "not-a-number"])
+def test_worker_invalid_delay_fails_before_connecting(monkeypatch, value):
+    monkeypatch.setenv("WORKER_PROCESSING_DELAY_SECONDS", value)
+    llm = Mock()
+    monkeypatch.setattr(worker, "get_llm_client", llm)
+    with pytest.raises(ValueError):
+        worker.main()
+    llm.assert_not_called()
+
+
 def test_concurrent_deliveries_generate_one_plan(db, session_factory, monkeypatch):
     if db.bind.dialect.name != "postgresql":
         pytest.skip("Requires PostgreSQL row locks")

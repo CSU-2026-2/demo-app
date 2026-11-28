@@ -22,6 +22,14 @@ YANDEX_CLOUD_FOLDER = os.getenv("YANDEX_CLOUD_FOLDER")
 client = None
 
 
+def processing_delay_seconds() -> float:
+    """Optional bounded delay for demonstrating Kafka consumer lag and HPA."""
+    delay = float(os.getenv("WORKER_PROCESSING_DELAY_SECONDS", "0"))
+    if not 0 <= delay <= 60:
+        raise ValueError("WORKER_PROCESSING_DELAY_SECONDS must be between 0 and 60")
+    return delay
+
+
 def get_llm_client() -> OpenAI:
     global client
     if not YANDEX_CLOUD_API_KEY or not YANDEX_CLOUD_FOLDER:
@@ -148,6 +156,11 @@ def handle_record(consumer, msg) -> None:
     except (ValueError, TypeError, UnicodeDecodeError):
         logger.error("Skipping invalid event at %s:%s:%s", msg.topic, msg.partition, msg.offset)
     else:
+        delay = processing_delay_seconds()
+        if delay:
+            logger.info("Delaying processing by %s seconds at %s:%s:%s",
+                        delay, msg.topic, msg.partition, msg.offset)
+            time.sleep(delay)
         with SessionLocal() as db:
             try:
                 process_message(db, todo_id=todo_id, title=value.get("title", ""))
@@ -160,6 +173,8 @@ def handle_record(consumer, msg) -> None:
 
 
 def main() -> None:
+    delay = processing_delay_seconds()  # Fail fast on invalid configuration.
+    logger.info("Worker processing delay: %s seconds", delay)
     get_llm_client()
     while True:
         consumer = None
