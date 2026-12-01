@@ -13,6 +13,7 @@ router = APIRouter()
 
 @router.get("/todos", response_model=List[TodoItem])
 def read_todos(db: Session = Depends(get_db), user_id: int = Depends(get_current_user_id)):
+    1 / 0
     return crud_todos.get_todos(db, user_id)
 
 
